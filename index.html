@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Professional Pac-Man | Firestore 연동</title>
+    <!-- Firebase SDK -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+    
+    <style>
+        :root {
+            --bg-color: #0a0a12;
+            --primary-yellow: #ffef00;
+            --ghost-red: #ff0000;
+            --wall-color: #2a2a72;
+            --text-color: #ffffff;
+        }
+
+        body {
+            margin: 0;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 50px rgba(0,0,0,0.5);
+            border-radius: 10px;
+            overflow: hidden;
+            border: 4px solid var(--wall-color);
+        }
+
+        canvas {
+            display: block;
+            max-width: 100vw;
+            max-height: 70vh;
+        }
+
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.85);
+            transition: opacity 0.3s;
+        }
+
+        .hidden { display: none !important; }
+
+        .score-board {
+            position: absolute;
+            top: -50px;
+            left: 0;
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            font-size: 24px;
+            font-weight: bold;
+            color: var(--primary-yellow);
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+
+        h1 {
+            font-size: 48px;
+            margin-bottom: 20px;
+            color: var(--primary-yellow);
+            text-shadow: 0 0 10px rgba(255, 239, 0, 0.5);
+        }
+
+        button {
+            padding: 15px 40px;
+            font-size: 20px;
+            background: var(--primary-yellow);
+            border: none;
+            border-radius: 30px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: transform 0.2s, background 0.2s;
+        }
+
+        button:hover {
+            transform: scale(1.1);
+            background: #fffb00;
+        }
+
+        #leaderboard {
+            margin-top: 20px;
+            font-size: 14px;
+            color: #aaa;
+            text-align: center;
+        }
+        
+        .controls-hint {
+            margin-top: 20px;
+            font-size: 14px;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+
+    <div style="position: relative; margin-top: 50px;">
+        <div class="score-board">
+            <span>Score: <span id="currentScore">0</span></span>
+            <span>High: <span id="highScore">0</span></span>
+        </div>
+
+        <div id="game-container">
+            <canvas id="gameCanvas"></canvas>
+
+            <!-- 시작 화면 -->
+            <div id="start-screen" class="ui-layer">
+                <h1>PAC-MAN</h1>
+                <button onclick="startGame()">GAME START</button>
+                <div id="leaderboard">Loading rankings...</div>
+                <div class="controls-hint">Use Arrow Keys to Move</div>
+            </div>
+
+            <!-- 게임 오버 화면 -->
+            <div id="game-over-screen" class="ui-layer hidden">
+                <h1 style="color: var(--ghost-red);">GAME OVER</h1>
+                <p>Final Score: <span id="finalScore">0</span></p>
+                <button onclick="startGame()">TRY AGAIN</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 1. Firebase 설정 (본인의 정보로 교체 필요)
+        const firebaseConfig = {
+           apiKey: "AIzaSyBhQe1fXIaDlLT7esAI5HaVXmGKHrNmMio",
+  authDomain: "pacman-5b58b.firebaseapp.com",
+  projectId: "pacman-5b58b",
+  storageBucket: "pacman-5b58b.firebasestorage.app",
+  messagingSenderId: "12361088351",
+  appId: "1:12361088351:web:2d8f30425fe1a63053caea"
+        };
+
+        // Firebase 초기화 (설정이 유효하지 않으면 콘솔 경고만 띄움)
+        let db;
+        try {
+            firebase.initializeApp(firebaseConfig);
+            db = firebase.firestore();
+            fetchLeaderboard();
+        } catch (e) {
+            console.warn("Firebase configuration is missing. Score saving disabled.");
+        }
+
+        // 2. 게임 상수 및 맵 데이터
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('currentScore');
+        const finalScoreEl = document.getElementById('finalScore');
+        const startScreen = document.getElementById('start-screen');
+        const gameOverScreen = document.getElementById('game-over-screen');
+
+        const TILE_SIZE = 20;
+        const ROWS = 21;
+        const COLS = 19;
+        canvas.width = COLS * TILE_SIZE;
+        canvas.height = ROWS * TILE_SIZE;
+
+        // 0: 벽, 1: 점, 2: 빈공간, 3: 파워업
+        const map = [
+            [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+            [0,1,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,0],
+            [0,3,0,0,1,0,0,0,1,0,1,0,0,0,1,0,0,3,0],
+            [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+            [0,1,0,0,1,0,1,0,0,0,0,0,1,0,1,0,0,1,0],
+            [0,1,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1,1,0],
+            [0,0,0,0,1,0,0,0,2,0,2,0,0,0,1,0,0,0,0],
+            [2,2,2,0,1,0,2,2,2,2,2,2,2,0,1,0,2,2,2],
+            [0,0,0,0,1,0,2,0,0,2,0,0,2,0,1,0,0,0,0],
+            [2,2,2,2,1,2,2,0,2,2,2,0,2,2,1,2,2,2,2],
+            [0,0,0,0,1,0,2,0,0,0,0,0,2,0,1,0,0,0,0],
+            [2,2,2,0,1,0,2,2,2,2,2,2,2,0,1,0,2,2,2],
+            [0,0,0,0,1,0,2,0,0,0,0,0,2,0,1,0,0,0,0],
+            [0,1,1,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,0],
+            [0,1,0,0,1,0,0,0,1,0,1,0,0,0,1,0,0,1,0],
+            [0,3,1,0,1,1,1,1,1,2,1,1,1,1,1,0,1,3,0],
+            [0,0,1,0,1,0,1,0,0,0,0,0,1,0,1,0,1,0,0],
+            [0,1,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1,1,0],
+            [0,1,0,0,0,0,0,0,1,0,1,0,0,0,0,0,0,1,0],
+            [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+            [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+        ];
+
+        let pellets = [];
+        let score = 0;
+        let animationId;
+        let pacman;
+        let ghosts = [];
+
+        class Pacman {
+            constructor() {
+                this.x = TILE_SIZE * 9.5;
+                this.y = TILE_SIZE * 15.5;
+                this.radius = 8;
+                this.dir = { x: 0, y: 0 };
+                this.nextDir = { x: 0, y: 0 };
+                this.speed = 2;
+                this.mouth = 0;
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, (0.2 - this.mouth) * Math.PI, (1.8 + this.mouth) * Math.PI);
+                ctx.lineTo(this.x, this.y);
+                ctx.fillStyle = "yellow";
+                ctx.fill();
+                ctx.closePath();
+            }
+
+            update() {
+                this.mouth = Math.abs(Math.sin(Date.now() * 0.01)) * 0.2;
+                
+                // 방향 전환 시도
+                if (this.canMove(this.nextDir)) {
+                    this.dir = this.nextDir;
+                }
+
+                if (this.canMove(this.dir)) {
+                    this.x += this.dir.x * this.speed;
+                    this.y += this.dir.y * this.speed;
+                }
+
+                // 점 먹기
+                pellets.forEach((p, i) => {
+                    if (Math.hypot(p.x - this.x, p.y - this.y) < 10) {
+                        pellets.splice(i, 1);
+                        score += 10;
+                        scoreEl.innerText = score;
+                    }
+                });
+            }
+
+            canMove(d) {
+                const nextX = this.x + d.x * this.speed;
+                const nextY = this.y + d.y * this.speed;
+                
+                const col = Math.floor((nextX + d.x * 8) / TILE_SIZE);
+                const row = Math.floor((nextY + d.y * 8) / TILE_SIZE);
+                
+                return map[row] && map[row][col] !== 0;
+            }
+        }
+
+        class Ghost {
+            constructor(x, y, color) {
+                this.x = x * TILE_SIZE + TILE_SIZE/2;
+                this.y = y * TILE_SIZE + TILE_SIZE/2;
+                this.color = color;
+                this.dir = { x: 1, y: 0 };
+                this.speed = 1.5;
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 8, Math.PI, 0);
+                ctx.lineTo(this.x + 8, this.y + 8);
+                ctx.lineTo(this.x - 8, this.y + 8);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+            }
+
+            update() {
+                if (!this.canMove(this.dir) || Math.random() < 0.02) {
+                    const dirs = [{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
+                    const validDirs = dirs.filter(d => this.canMove(d));
+                    this.dir = validDirs[Math.floor(Math.random() * validDirs.length)];
+                }
+                this.x += this.dir.x * this.speed;
+                this.y += this.dir.y * this.speed;
+
+                // 충돌 감지
+                if (Math.hypot(this.x - pacman.x, this.y - pacman.y) < 15) {
+                    endGame();
+                }
+            }
+
+            canMove(d) {
+                const col = Math.floor((this.x + d.x * 10) / TILE_SIZE);
+                const row = Math.floor((this.y + d.y * 10) / TILE_SIZE);
+                return map[row] && map[row][col] !== 0;
+            }
+        }
+
+        function initMap() {
+            pellets = [];
+            for(let r=0; r<ROWS; r++) {
+                for(let c=0; c<COLS; c++) {
+                    if(map[r][c] === 1) {
+                        pellets.push({ x: c*TILE_SIZE + TILE_SIZE/2, y: r*TILE_SIZE + TILE_SIZE/2 });
+                    }
+                }
+            }
+        }
+
+        function drawMap() {
+            for(let r=0; r<ROWS; r++) {
+                for(let c=0; c<COLS; c++) {
+                    if(map[r][c] === 0) {
+                        ctx.fillStyle = '#1a1a4b';
+                        ctx.fillRect(c*TILE_SIZE, r*TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                        ctx.strokeStyle = '#2a2a72';
+                        ctx.strokeRect(c*TILE_SIZE, r*TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                    }
+                }
+            }
+            pellets.forEach(p => {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 2, 0, Math.PI*2);
+                ctx.fillStyle = "#ffb8ae";
+                ctx.fill();
+            });
+        }
+
+        function startGame() {
+            score = 0;
+            scoreEl.innerText = '0';
+            startScreen.classList.add('hidden');
+            gameOverScreen.classList.add('hidden');
+            
+            initMap();
+            pacman = new Pacman();
+            ghosts = [
+                new Ghost(9, 9, 'red'),
+                new Ghost(9, 9, 'pink'),
+                new Ghost(9, 9, 'cyan')
+            ];
+
+            if(animationId) cancelAnimationFrame(animationId);
+            gameLoop();
+        }
+
+        function gameLoop() {
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            drawMap();
+            pacman.update();
+            pacman.draw();
+
+            ghosts.forEach(g => {
+                g.update();
+                g.draw();
+            });
+
+            if (pellets.length === 0) {
+                alert("YOU WIN!");
+                endGame();
+                return;
+            }
+
+            animationId = requestAnimationFrame(gameLoop);
+        }
+
+        function endGame() {
+            cancelAnimationFrame(animationId);
+            gameOverScreen.classList.remove('hidden');
+            finalScoreEl.innerText = score;
+            saveScore(score);
+        }
+
+        // 3. Firestore 데이터 처리
+        async function saveScore(s) {
+            if (!db) return;
+            try {
+                await db.collection("scores").add({
+                    score: s,
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                fetchLeaderboard();
+            } catch (e) {
+                console.error("Error saving score: ", e);
+            }
+        }
+
+        async function fetchLeaderboard() {
+            if (!db) return;
+            const lb = document.getElementById('leaderboard');
+            try {
+                const snapshot = await db.collection("scores")
+                    .orderBy("score", "desc")
+                    .limit(5)
+                    .get();
+                
+                let html = "<b>TOP 5 RANKING</b><br>";
+                snapshot.forEach(doc => {
+                    html += `Score: ${doc.data().score}<br>`;
+                });
+                lb.innerHTML = html;
+                
+                if (!snapshot.empty) {
+                    document.getElementById('highScore').innerText = snapshot.docs[0].data().score;
+                }
+            } catch (e) {
+                lb.innerHTML = "Leaderboard currently unavailable";
+            }
+        }
+
+        // 키보드 제어
+        window.addEventListener('keydown', (e) => {
+            switch(e.key) {
+                case 'ArrowUp': pacman.nextDir = {x:0, y:-1}; break;
+                case 'ArrowDown': pacman.nextDir = {x:0, y:1}; break;
+                case 'ArrowLeft': pacman.nextDir = {x:-1, y:0}; break;
+                case 'ArrowRight': pacman.nextDir = {x:1, y:0}; break;
+            }
+        });
+
+        // 초기 화면 그리기
+        ctx.fillStyle = 'black';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        drawMap();
+    </script>
+</body>
+</html>
